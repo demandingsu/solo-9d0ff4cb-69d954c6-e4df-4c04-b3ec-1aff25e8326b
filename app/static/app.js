@@ -151,14 +151,30 @@
       .map((c) => '<span class="chip' + (c.is_notes ? " notes" : "") + '">' +
         escapeHtml(c.id) + " · " + fmtBytes(c.size) + "</span>")
       .join("");
-    $("splitMeta").innerHTML = [
+    const rows = [
       ["原始文件", escapeHtml(job.original_filename || "—")],
       ["原始大小", fmtBytes(job.source && job.source.size)],
       ["采样格式", (f.sample_rate || "?") + " Hz · " + (f.bits_per_sample || "?") + " bit · " + (f.channels || "?") + " 声道"],
       ["时长", fmtDuration(job.duration_seconds)],
       ["data 采样", fmtBytes(job.data_size)],
+      ["总帧数", job.total_frames != null ? Number(job.total_frames).toLocaleString() + " 帧" : "—"],
       ["备注块", job.notes_chunk_count + " 个（" + notes.map((c) => escapeHtml(c.id)).join("、") + "）"],
-    ].map(([k, v]) => '<div class="meta-item"><span class="k">' + k + '</span><span class="v">' + v + "</span></div>").join("") +
+    ];
+    if (job.mute && job.mute.span_count) {
+      const spanChips = job.mute.spans
+        .map(([s, e]) => '<span class="chip mute">' + s.toLocaleString() + " – " + e.toLocaleString() + "</span>")
+        .join("");
+      rows.push([
+        "静音区间",
+        job.mute.span_count + " 段 · 共 " + Number(job.mute.muted_frames).toLocaleString() +
+          " 帧（" + fmtBytes(job.mute.muted_bytes) + " 采样）已归零",
+      ]);
+      rows.push(["静音帧区间（左闭右开）", '<div class="chip-row">' + spanChips + "</div>"]);
+    } else {
+      rows.push(["静音区间", "未填写，试听件采样与原档一致"]);
+    }
+    $("splitMeta").innerHTML =
+      rows.map(([k, v]) => '<div class="meta-item"><span class="k">' + k + '</span><span class="v">' + v + "</span></div>").join("") +
       '<div class="meta-item" style="grid-column:1/-1"><span class="k">块清单（按原档顺序）</span><div class="chip-row">' + chips + "</div></div>";
 
     const pUrl = "/api/jobs/" + job.job_id + "/download/preview";
@@ -170,10 +186,12 @@
     pLink.setAttribute("download", job.preview.download_name);
     aLink.setAttribute("download", job.archive.download_name);
     $("previewName").textContent = job.preview.download_name;
-    $("previewMeta").textContent = fmtBytes(job.preview.size) + " · 仅 fmt+data";
+    $("previewMeta").textContent = fmtBytes(job.preview.size) + " · 仅 fmt+data" +
+      (job.mute && job.mute.span_count ? " · 含 " + job.mute.span_count + " 段静音" : "");
     $("previewSha").textContent = "SHA-256 " + job.preview.sha256;
     $("archiveName").textContent = job.archive.download_name;
-    $("archiveMeta").textContent = fmtBytes(job.archive.size) + " · 不含采样数据";
+    $("archiveMeta").textContent = fmtBytes(job.archive.size) +
+      (job.mute && job.mute.span_count ? " · 含场记备注与被静音的原始采样" : " · 不含采样数据");
     $("archiveSha").textContent = "SHA-256 " + job.archive.sha256;
 
     splitResult.hidden = false;
@@ -193,6 +211,7 @@
     try {
       const fd = new FormData();
       fd.append("wav", file, file.name);
+      fd.append("mute", $("muteInput").value || "");
       const res = await fetch("/api/split", { method: "POST", body: fd });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data || data.ok === false) {

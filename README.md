@@ -6,26 +6,36 @@
 换成内容不同的试听件时，即使采样等长也会因 SHA-256 不一致而报错；魔数错误、
 块越界、留档损坏都会给出中文原因，且当次没有任何成品可下载。
 
+**静音区间（抹去敏感发言）**：拆分时可填多段从 0 起算的左闭右开静音帧区间
+（允许乱序、重叠，服务端自动归一化；不填则照旧）。试听 WAV 仍只含 fmt 与 data、
+格式与总帧数不变，区间内各声道采样归零、其余帧保持原值；被抹去的原始采样保存在
+留档的 `MUTE_SPANS` 记录中，传回还原时自动合回，结果仍与原档逐字节一致。
+还原时若试听件静音段被填了非零采样、或非静音段被改动，都会报出中文原因且不给下载。
+
 - 纯 Python 标准库实现，**零第三方依赖**；原生 HTML/CSS/JS 中文界面。
 - 全流式分块处理（256 KiB 块），上传与产物均落盘：实测 128 MiB 采样单次
-  拆分/还原，服务进程峰值 RSS 较空闲仅增加约 **0.7 / 1.2 MiB**（限额 32 MiB）。
+  拆分/还原，服务进程峰值 RSS 较空闲仅增加约 **0.7 / 1.2 MiB**（限额 32 MiB）；
+  即便其中 64 MiB 被静音，单次拆分/还原的 RSS 增量同样远低于 32 MiB。
+  128 MiB 采样且其余块 ≤ 4 KiB 时，静音 ≤ 4 KiB 采样的留档不超过 16 KiB。
 - 提供完好与截断的场记样例，以及一套可直接演练还原的拆分成品。
 - 支持 Docker Compose 一键启动。
 
 ## 工作流
 
 ```
-原档 field-notes-ok.wav                拆分
+原档 field-notes-ok.wav                拆分（可填静音帧区间）
 RIFF/WAVE
  ├─ LIST(INFO 场记)      ──┐
  ├─ fmt  (16bit PCM)      │      ┌──────────────────────────┐
  ├─ EQPT (设备备注)       ├──►   │ 试听 WAV（仅 fmt+data）    │ ──► 送审听
- └─ data (采样)           ┘      └──────────────────────────┘
-                                 ┌──────────────────────────┐
-                                 │ 留档 .rarc（RARC1，无采样）│ ──► 馆内留存
-                                 │ 按原顺序保存 LIST/EQPT…    │
+ └─ data (采样)           ┘      │ 静音区间各声道采样归零      │
                                  └──────────────────────────┘
-        传回 试听 WAV + 留档 .rarc ──► 校验魔数/边界/四重摘要 ──► 逐字节还原原档
+                                 ┌──────────────────────────┐
+                                 │ 留档 .rarc（RARC1）        │ ──► 馆内留存
+                                 │ 按原顺序保存 LIST/EQPT…    │
+                                 │ + 被静音的原始采样         │
+                                 └──────────────────────────┘
+        传回 试听 WAV + 留档 .rarc ──► 校验魔数/边界/摘要/静音段 ──► 逐字节还原原档
 ```
 
 ## 快速启动
@@ -56,12 +66,17 @@ PORT=8080 HOST=0.0.0.0 APP_VAR_DIR=./var python3 -I app/server.py
 ## 网页操作
 
 - **① 拆分归档**：选择一个 `fmt ` 与 `data` 各一块的 16 位 PCM RIFF/WAVE
-  （可夹带 `LIST/INFO` 场记、`EQPT` 设备备注等任意其它块），提交后页面展示
-  块清单、格式参数、时长与摘要，并给出两张下载卡片：
-  - `*-试听.wav`：规范 RIFF/WAVE，仅含 `fmt ` + `data`，两块原始字节与原档一致；
-  - `*-场记留档.rarc`：RARC1 容器，**不含采样**，保存其余全部块与结构摘要。
+  （可夹带 `LIST/INFO` 场记、`EQPT` 设备备注等任意其它块）。需要抹去敏感发言时，
+  在“静音帧区间”框中每行填一段 `起帧-止帧`（从 0 起算、左闭右开；可填多段，
+  乱序/重叠会自动整理；留空则不静音）。提交后页面展示块清单、格式参数、总帧数、
+  静音统计与摘要，并给出两张下载卡片：
+  - `*-试听.wav`：规范 RIFF/WAVE，仅含 `fmt ` + `data`，格式与总帧数不变；
+    静音区间内各声道采样归零，其余帧与原档一致；
+  - `*-场记留档.rarc`：RARC1 容器，保存其余全部块与结构摘要；
+    有静音区间时还保存被静音的原始采样（`MUTE_SPANS` 记录）。
 - **② 还原原档**：分别选择同一次拆分得到的试听 WAV 与 `.rarc` 留档，提交后
-  服务端校验并重组，成功时自动下载 `*-还原.wav`（响应头带整档 SHA-256）。
+  服务端校验并重组（有静音区间时核验试听件静音段为零、非静音段未改，并把
+  原始采样合回），成功时自动下载 `*-还原.wav`（响应头带整档 SHA-256）。
 - **样例与错误说明**页提供样例下载与“一键载入”，并列出各类错误的含义。
 
 > 也可以用仓库自带的演练对 `samples/field-notes-ok.preview.wav` 与
@@ -78,7 +93,7 @@ PORT=8080 HOST=0.0.0.0 APP_VAR_DIR=./var python3 -I app/server.py
 | `GET /healthz` | 健康检查 `{"ok":true,...}` |
 | `GET /api/samples` | 样例文件清单 |
 | `GET /samples/<name>` | 下载 `samples/` 内样例 |
-| `POST /api/split`（别名 `POST /split`） | multipart 字段 `wav=<WAV>`（也接受 `file`；或自动识别唯一 RIFF 文件）。返回 `{ok:true, job:{...}}`，含 `job_id`、两份成品的文件名/大小/SHA-256、块清单 |
+| `POST /api/split`（别名 `POST /split`） | multipart 字段 `wav=<WAV>`（也接受 `file`；或自动识别唯一 RIFF 文件）。可选文本字段 `mute`：静音帧区间，每行一段 `起帧-止帧`（从 0 起算、左闭右开，可乱序/重叠，留空不静音）。返回 `{ok:true, job:{...}}`，含 `job_id`、两份成品的文件名/大小/SHA-256、块清单、总帧数与 `mute` 静音统计 |
 | `GET /api/jobs/<job_id>` | 查询某次拆分元信息 |
 | `GET /api/jobs/<job_id>/download/preview` | 下载试听 WAV（`Content-Disposition` 带 UTF-8 文件名） |
 | `GET /api/jobs/<job_id>/download/archive` | 下载 RARC1 留档 |
@@ -87,12 +102,15 @@ PORT=8080 HOST=0.0.0.0 APP_VAR_DIR=./var python3 -I app/server.py
 命令行示例：
 
 ```bash
-# 拆分
+# 拆分（不静音）
 curl -F "wav=@samples/field-notes-ok.wav" http://localhost:8080/api/split
+# 拆分（静音两段：第 30000–50000 帧与第 60000–70000 帧，左闭右开）
+curl -F "wav=@samples/field-notes-ok.wav" \
+     -F $'mute=30000-50000\n60000-70000' http://localhost:8080/api/split
 # 下载两份成品（用上一步返回的 job_id）
 curl -OJ http://localhost:8080/api/jobs/<job_id>/download/preview
 curl -OJ http://localhost:8080/api/jobs/<job_id>/download/archive
-# 还原（输出与原档逐字节相同）
+# 还原（输出与原档逐字节相同；静音段自动从留档合回）
 curl -F "preview=@field-notes-ok-试听.wav" \
      -F "archive=@field-notes-ok-场记留档.rarc" \
      -o restored.wav http://localhost:8080/api/restore
@@ -113,12 +131,20 @@ sha256sum restored.wav samples/field-notes-ok.wav   # 应完全一致
   - `kind=3 RAW_CHUNK`：原档中除 `fmt `、`data` 外的每个块，按原顺序整条
     原样保存（块 ID、长度字段、载荷、奇数字节填充都在）；
   - `kind=4 TRAILER`：RIFF 信封之外的尾部字节（若有），保证任意原档可逐字节重组。
+  - `kind=5 MUTE_SPANS`（仅拆分时填了静音区间才出现，紧跟 DATA_REF）：
+    `u32 区间数` + `u32 区间表字节数` + 区间表（每段 = varint(起帧差值) +
+    varint(段长帧数)，LEB128）+ 32 字节非静音段 SHA-256 + 被静音区间的
+    原始采样（按区间顺序拼接）。区间表在拆分端已排序并合并重叠/相邻段。
 - 记录区整体有 SHA-256，头部之外的任何截断/篡改都会在还原时被发现。
 
 还原时先校验留档魔数/版本/记录边界/记录区摘要，再解析试听 WAV 的魔数与块边界，
 比对 `fmt`/`data` 原始块摘要（因此**等长但内容不同的试听件必然被拒**），
 随后按记录顺序重组并计算整档 SHA-256，与头部保存的原档摘要一致才发送下载。
+带 `MUTE_SPANS` 的留档改为：核验试听件静音段全为零（`PREVIEW_MUTE_NONZERO`）、
+非静音段逐字节摘要与留档一致（`PREVIEW_UNMUTED_CHANGED`），重组时把留档中的
+原始采样合回静音段，最后仍以整档 SHA-256 确认逐字节一致。
 重组先写临时文件并完成校验，失败即删除，**当次绝不产生可下载成品**。
+不含 `MUTE_SPANS` 的既有 RARC1 留档与试听件沿原路径照常还原。
 
 ## 错误码（网页会显示对应中文原因）
 
@@ -133,6 +159,9 @@ sha256sum restored.wav samples/field-notes-ok.wav   # 应完全一致
 | `PREVIEW_STRUCTURE` / `PREVIEW_FMT_MISMATCH` | 试听 WAV 结构或 fmt 块不配套 |
 | `PREVIEW_DATA_SIZE_MISMATCH` | 试听 data 长度与留档记录不同 |
 | `PREVIEW_DATA_MISMATCH` | **data 摘要不一致：等长但采样内容不同（换了试听件）** |
+| `MUTE_INTERVAL_FORMAT` / `MUTE_INTERVAL_ORDER` / `MUTE_INTERVAL_RANGE` | 静音区间无法解析 / 起帧 ≥ 止帧 / 越出 0 至总帧数 |
+| `PREVIEW_MUTE_NONZERO` | **试听件静音段出现非零采样（被改动或不配套）** |
+| `PREVIEW_UNMUTED_CHANGED` | **试听件非静音段与留档摘要不一致（被改动或不配套）** |
 | `RESTORE_INTEGRITY` | 重组结果整档摘要不符（防御性，正常不会出现） |
 | `UPLOAD_FIELD_MISSING` / `PREVIEW_MISSING` / `ARCHIVE_MISSING` | 缺少上传文件或其中一份 |
 | `MULTIPART_ERROR` / `FILE_TOO_LARGE` | 请求体格式错误或超过大小上限（默认 512 MiB，`MAX_UPLOAD_BYTES` 可调） |
@@ -143,12 +172,16 @@ sha256sum restored.wav samples/field-notes-ok.wav   # 应完全一致
   对 `BufferedReader` 使用 `read1()` 语义，避免 `read(n)` 为凑满 n 而在
   keep-alive 尾部阻塞。
 - WAV 解析与复制一律 256 KiB 小块；SHA-256 增量更新；下载用分块写并处理短写。
+- 静音处理同样全流式：拆分时静音段在试听件中写零、原采样按区间 seek 流式写入
+  留档；还原时边校验边把留档中的原采样流式合回，任何时刻都不把采样段读入内存。
 - 拆分产物写 `var/jobs/<job_id>/`，还原结果写 `var/tmp/restored-*.wav`，
   发送后立即删除；上传分段请求结束即清理。
 - 自测 `tests/selftest.py` 会构造含 **恰好 128 MiB data** 的 WAV，
   用 `/proc/<pid>/status` 以 10 ms 粒度采样服务进程 RSS：
-  实测空闲 ≈ 23.4 MiB，拆分峰值 +0.7 MiB、还原峰值 +1.2 MiB（阈值 32 MiB），
-  且还原文件 SHA-256 与原档一致。
+  实测空闲 ≈ 23.7 MiB，拆分峰值 +0.7 MiB、还原峰值 +1.5 MiB（阈值 32 MiB）；
+  对同一份录音静音其中 **64 MiB** 再拆分/还原，RSS 增量均约 +1.2 MiB，
+  且还原文件 SHA-256 与原档一致。128 MiB 采样 + 静音 4 KiB 采样时，
+  留档体积约 4.9 KiB（限额 16 KiB）。
 
 ## 附带样例（`samples/`）
 
@@ -168,8 +201,11 @@ python3 -I tests/selftest.py
 BASE_URL=http://127.0.0.1:8080 python3 -I tests/selftest.py --no-server
 ```
 
-自测覆盖：首页与静态资源、样例拆分/下载/块内容、逐字节还原、8 类错误码与中文原因、
-错误时无成品、128 MiB 拆分/还原的正确性与 RSS 增量。需要 `curl`。
+自测覆盖：首页与静态资源、样例拆分/下载/块内容、逐字节还原、静音区间拆分
+（乱序/重叠归一化、试听件归零与非静音段原值、留档体积上限、还原逐字节一致）、
+静音区间格式/顺序/越界错误、试听件静音段非零与非静音段被改、交叉配对不符、
+8 类既有错误码与中文原因、错误时无成品、128 MiB 拆分/还原及 64 MiB 静音场景的
+正确性与 RSS 增量。需要 `curl`。
 
 ## 配置（环境变量）
 

@@ -33,7 +33,7 @@
       <div class="flow-arrow" aria-hidden="true">→</div>
       <div class="flow-step">
         <span class="flow-num">2</span>
-        <div><strong>分别下载</strong><p>试听 WAV 只含 fmt+data；留档文件不含采样数据，完整保留场记与设备备注</p></div>
+        <div><strong>分别下载</strong><p>试听 WAV 只含 fmt+data，可按帧区间静音抹去敏感发言；留档文件完整保留场记、设备备注与被静音的原始采样</p></div>
       </div>
       <div class="flow-arrow" aria-hidden="true">→</div>
       <div class="flow-step">
@@ -53,7 +53,7 @@
     <section class="panel active" id="panel-split" role="tabpanel" aria-labelledby="tab-split">
       <form id="splitForm" class="card">
         <h2>拆分录音</h2>
-        <p class="muted">接收 <code>fmt </code> 与 <code>data</code> 各一块的 16 位 PCM RIFF/WAVE。其它块（场记 LIST/INFO、设备备注等）不会进入试听件，而是原样收入留档文件。</p>
+        <p class="muted">接收 <code>fmt </code> 与 <code>data</code> 各一块的 16 位 PCM RIFF/WAVE。其它块（场记 LIST/INFO、设备备注等）不会进入试听件，而是原样收入留档文件。需要抹去敏感发言时，可在下方填写静音帧区间。</p>
 
         <label class="dropzone" id="splitDrop" for="wavInput">
           <input type="file" id="wavInput" name="wav" accept=".wav,.wave,audio/wav" hidden />
@@ -61,6 +61,17 @@
           <span class="dropzone-title">点击选择或把 WAV 拖到这里</span>
           <span class="dropzone-hint" id="wavFileHint">未选择文件 · 单个文件最大 512 MiB（128 MiB 采样可流式处理）</span>
         </label>
+
+        <div class="mute-box">
+          <label class="mute-label" for="muteInput">静音帧区间（选填，用于抹去敏感发言）</label>
+          <textarea id="muteInput" name="mute" rows="3" spellcheck="false"
+            placeholder="每行一段：起帧-止帧，例如&#10;48000-96000&#10;150000-182000"></textarea>
+          <p class="mute-hint">
+            帧号从 0 起算，区间左闭右开（含起帧、不含止帧）；可填多段，乱序或重叠会自动整理；留空则不静音、照旧拆分。
+            试听 WAV 仍只含 fmt 与 data，格式与总帧数不变，区间内各声道采样归零、其余帧保持原值；
+            被抹去的原始采样保存在留档中，传回还原时自动合回，结果仍与原档逐字节一致。
+          </p>
+        </div>
 
         <div class="actions">
           <button type="submit" class="btn btn-primary" id="splitSubmit">开始拆分并生成下载</button>
@@ -104,7 +115,7 @@
     <section class="panel" id="panel-restore" role="tabpanel" aria-labelledby="tab-restore" hidden>
       <form id="restoreForm" class="card">
         <h2>还原原档</h2>
-        <p class="muted">传回拆分得到的两份文件：<strong>试听 WAV</strong> 与 <strong>场记留档（.rarc）</strong>。服务会校验魔数、块边界、留档摘要以及采样内容摘要；全部通过后重组出与原档<strong>逐字节相同</strong>的 WAV 并自动下载。</p>
+        <p class="muted">传回拆分得到的两份文件：<strong>试听 WAV</strong> 与 <strong>场记留档（.rarc）</strong>。服务会校验魔数、块边界、留档摘要以及采样内容摘要；若拆分时填了静音区间，还会核验试听件静音段为零、非静音段未被改动，并把留档中的原始采样合回。全部通过后重组出与原档<strong>逐字节相同</strong>的 WAV 并自动下载。</p>
 
         <div class="pair-inputs">
           <label class="dropzone compact" for="previewInput">
@@ -183,6 +194,11 @@
             <tr><td>留档被截断、改动或摘要不符</td><td>“留档文件损坏：记录区 SHA-256 校验不通过 …”（<code>ARCHIVE_RECORD_HASH</code> 等）</td><td>无</td></tr>
             <tr><td>换成内容不同的试听件（采样等长）</td><td>“试听件与留档不匹配：data 采样块摘要不一致；长度相同但内容不同”（<code>PREVIEW_DATA_MISMATCH</code>）</td><td>无</td></tr>
             <tr><td>两份文件长度/结构不配套</td><td>明确指出 fmt/data 长度或结构不一致（<code>PREVIEW_DATA_SIZE_MISMATCH</code> 等）</td><td>无</td></tr>
+            <tr><td>静音区间起帧 ≥ 止帧</td><td>“静音区间起帧不小于止帧：「…」”（<code>MUTE_INTERVAL_ORDER</code>）</td><td>无</td></tr>
+            <tr><td>静音区间越出 0 至总帧数</td><td>“静音区间越出有效范围：「…」本录音共 N 帧 …”（<code>MUTE_INTERVAL_RANGE</code>）</td><td>无</td></tr>
+            <tr><td>静音区间写法无法解析</td><td>“静音区间格式无法解析：「…」”（<code>MUTE_INTERVAL_FORMAT</code>）</td><td>无</td></tr>
+            <tr><td>试听件静音段被填了非零采样</td><td>“试听件静音段非零：静音区间内第 N 帧附近出现非零采样 …”（<code>PREVIEW_MUTE_NONZERO</code>）</td><td>无</td></tr>
+            <tr><td>试听件非静音段被改动</td><td>“试听件非静音段与留档记录的非静音段摘要不一致 …”（<code>PREVIEW_UNMUTED_CHANGED</code>）</td><td>无</td></tr>
           </tbody>
         </table>
         <p class="tip">所有错误均返回 HTTP 4xx 与 JSON 原因；网页只展示原因，不生成、不提供任何下载成品。</p>
@@ -193,6 +209,7 @@
         <ul class="doc-list">
           <li>8 字节魔数 <code>RARCARC1</code> + 312 字节小端固定头，记录原档文件大小、RIFF 长度、fmt 参数与四个 SHA-256（fmt 原始块、data 原始块、整档、记录区）。</li>
           <li>记录按原档块顺序排列：<code>fmt</code>/<code>data</code> 为引用记录（不含字节）；LIST/INFO/EQUIP 等其它块以“块头+载荷+填充”整条原样保存；RIFF 外尾部字节也保存。</li>
+          <li>拆分时若填了静音帧区间，留档会多一条 <code>kind=5 MUTE_SPANS</code> 记录：归一化区间表（varint 差值编码）+ 非静音段 SHA-256 + 被静音区间的原始采样（按区间顺序）。还原时据此核验试听件并把原采样合回静音段。</li>
           <li>还原时从试听 WAV 取 fmt/data 原始块、从留档取其余块，按序重组并校验整档 SHA-256，因此可逐字节还原原档。</li>
           <li>服务端纯 Python 标准库、按 256 KiB 块流式处理；Docker Compose 一键启动，数据落在容器 <code>/data</code>（可选卷）。</li>
         </ul>

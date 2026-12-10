@@ -11,7 +11,9 @@
   GET  /samples/<name>           下载附带的完好/截断场记样例
 
 拆分：
-  POST /api/split                multipart 字段 wav=<WAV>
+  POST /api/split                multipart 字段 wav=<WAV>；可选文本字段 mute=
+                                 静音帧区间（每行一段「起帧-止帧」，左闭右开、
+                                 从 0 起算，可乱序重叠；不填则不静音）
   GET  /api/jobs/<job_id>        某次拆分的元信息
   GET  /api/jobs/<job_id>/download/<preview|archive>  下载两份成品
 
@@ -58,6 +60,9 @@ MAX_UPLOAD_BYTES = int(
 
 JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 SAMPLE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+#: /api/split 中可携带静音区间文本的表单字段名。
+MUTE_FIELD_NAMES = {"mute", "mutes", "intervals", "mute_intervals", "mute_spans"}
 
 # 下载分块与 wavcore 保持同一量级。
 COPY_BLOCK = wavcore.BLOCK
@@ -290,18 +295,20 @@ def parse_multipart(handler: BaseHTTPRequestHandler, tmp_dir: Path) -> list[dict
             delim = b"\r\n" + marker
             size = _copy_part_content(pb, dst, delim, MAX_UPLOAD_BYTES - total)
             total += size
-            dst.close()
 
             if filename is not None:
+                dst.close()
                 parts.append(
                     {"name": name, "filename": filename, "path": tmp_path, "size": size}
                 )
             else:
+                data = dst.getvalue()  # BytesIO 须先取值再关闭
+                dst.close()
                 parts.append(
                     {
                         "name": name,
                         "filename": None,
-                        "data": dst.getvalue(),
+                        "data": data,
                         "size": size,
                     }
                 )
@@ -718,9 +725,16 @@ class ArchiveHandler(BaseHTTPRequestHandler):
                     "UPLOAD_FIELD_MISSING",
                     "没有收到 WAV 文件：请在“① 拆分归档”中选择一个 16 位 PCM RIFF/WAVE 文件后再提交。",
                 )
-            _dbg("split handler: core start path=", part.get("path"), "size=", part.get("size"))
+            mute_text = None
+            for p in parts:
+                if p.get("filename") is None and p.get("name") in MUTE_FIELD_NAMES:
+                    mute_text = (p.get("data") or b"").decode("utf-8", "replace")
+                    break
+            _dbg("split handler: core start path=", part.get("path"), "size=",
+                 part.get("size"), "mute=", bool(mute_text and mute_text.strip()))
             meta = wavcore.split_wav(
-                part["path"], part.get("filename") or "recording.wav", JOBS_DIR
+                part["path"], part.get("filename") or "recording.wav", JOBS_DIR,
+                mute_text=mute_text,
             )
             _dbg("split handler: core done job=", meta["job_id"])
             self._send_json(200, {"ok": True, "job": meta})
